@@ -1,0 +1,187 @@
+namespace mailflare
+
+// Spreadsheet exports may use regional delimiters. Only count separators
+// outside quoted header fields, including fields with embedded line breaks.
+priv fn delimiter(data: [u8]) -> u8 {
+    let commas: u64 = 0
+    let tabs: u64 = 0
+    let semis: u64 = 0
+    let quoted = false
+    for c in data {
+        if c == '"' { quoted = !quoted }
+        if !quoted {
+            if c == '\r' || c == '\n' { break }
+            if c == ',' { commas += 1 }
+            if c == ';' { semis += 1 }
+            if c == '\t' { tabs += 1 }
+        }
+    }
+    if tabs > commas && tabs > semis { '\t' } else if semis > commas { ';' } else { ',' }
+}
+
+// The needle is already lower case. ASCII cells are compared in place; others
+// need a real Unicode lower-casing first.
+priv fn cell_matches(cell: [u8], needle: str) -> bool {
+    let wanted: [u8] = needle
+    let plain = true
+    for byte in wanted {
+        if byte >= 128 { plain = false }
+    }
+    let at_byte: u64 = 0
+    while at_byte < cell.len() {
+        if cell[at_byte] >= 128 {
+            // U+00C0...U+00FF stay non-ASCII in either case, so they cannot affect an ASCII needle.
+            if !plain || cell[at_byte] != 0xc3 {
+                return std.text.lower(std.text.from_utf8_slice(cell) ?? "").contains(needle)
+            }
+            at_byte += 1
+        }
+        at_byte += 1
+    }
+    if wanted.len() > cell.len() { return false }
+    for start in 0..cell.len() - wanted.len() + 1 {
+        let at: u64 = 0
+        while at < wanted.len() {
+            let byte = cell[start + at]
+            if (if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }) != wanted[at] { break }
+            at += 1
+        }
+        if at == wanted.len() { return true }
+    }
+    false
+}
+
+// A row's cells share one buffer, so a cell only becomes a string if it is kept.
+priv fn table_matches(cells: [u8], ends: [u64], needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let start: u64 = 0
+    for end in ends {
+        if cell_matches(cells[start..end], needle) { return true }
+        start = end
+    }
+    false
+}
+
+priv fn table_cell(text: str) -> str {
+    if text.len() <= 300 { return text.clone() }
+    let end: u64 = 0
+    let remaining: u64 = 300
+    while end < text.len() && remaining > 0 {
+        end = std.text.next_grapheme_bytes(text, end)
+        remaining -= 1
+    }
+    text[0..end].clone()
+}
+
+priv fn cell_text(cells: [u8], ends: [u64], index: u64) -> str {
+    let start = if index == 0 { 0 } else { ends[index - 1] }
+    std.text.from_utf8_slice(cells[start..ends[index]]) ?? ""
+}
+
+priv fn finish_cell(mut cells: std.bytes.Bytes, mut ends: Vec<u64>, tail: [u8]) {
+    cells.push_bytes(tail)
+    ends.push(cells.len())
+}
+
+priv fn finish_row(mut page: TablePage, query: TableQuery, mut cells: std.bytes.Bytes, mut ends: Vec<u64>, tail: [u8]) {
+    if ends.is_empty() && cells.is_empty() && tail.len() == 0 { return }
+    finish_cell(mut cells, mut ends, tail)
+    if page.header.is_empty() {
+        for index in 0..ends.len() { page.header.push(cell_text(cells.view_of(), ends, index).trim()) }
+    } else {
+        page.total += 1
+        if table_matches(cells.view_of(), ends, query.needle) {
+            if page.matched >= query.offset && page.rows.len() < query.limit {
+                let values: Vec<str> = []
+                for index in 0..std.num.min(ends.len(), page.header.len()) {
+                    values.push(table_cell(cell_text(cells.view_of(), ends, index)))
+                }
+                page.rows.push(move values)
+            }
+            page.matched += 1
+        }
+    }
+    cells.clear()
+    ends.clear()
+}
+
+// Scan once per request, retaining just the requested page. Use a zero limit for
+// the attachment summary. Quoted delimiters and newlines are part of the cell.
+@export("mf_table_page")
+pub fn table_page(data: [u8], filter_text: [u8], offset: u64, limit: u64, mut output: [u8]) -> u64 {
+    let sep = delimiter(data)
+    let query = TableQuery {
+        needle: std.text.lower((std.text.from_utf8_slice(filter_text) ?? "").trim()),
+        offset, limit: std.num.min(limit, 200),
+    }
+    let page = TablePage { header: [], rows: [], total: 0, matched: 0, offset: 0 }
+    let ends: Vec<u64> = []
+    let cells = std.bytes.Bytes.new()
+    let quoted = false
+    let segment: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let c = data[i]
+        if c == '"' {
+            if quoted && i + 1 < data.len() && data[i + 1] == '"' {
+                cells.push_bytes(data[segment..i + 1])
+                i += 1
+            } else {
+                cells.push_bytes(data[segment..i])
+                quoted = !quoted
+            }
+            segment = i + 1
+        } else if !quoted && c == sep {
+            finish_cell(mut cells, mut ends, data[segment..i])
+            segment = i + 1
+        } else if !quoted && (c == '\r' || c == '\n') {
+            finish_row(mut page, query, mut cells, mut ends, data[segment..i])
+            if c == '\r' && i + 1 < data.len() && data[i + 1] == '\n' { i += 1 }
+            segment = i + 1
+        }
+        i += 1
+    }
+    finish_row(mut page, query, mut cells, mut ends, data[segment..i])
+    page.offset = std.num.min(page.matched, offset)
+    deliver(std.json.encode(page), mut output)
+}
+
+@export("mf_chat_file_kind")
+pub fn chat_file_kind(suffix: [u8], size: u64) -> u8 {
+    if size > 25 * 1024 * 1024 { return 7 }
+    let ext = std.text.from_utf8_slice(suffix) ?? ""
+    if ext == "csv" || ext == "tsv" { return 1 }
+    if ext == "pdf" { return 2 }
+    if "docx doc rtf rtfd odt".split(" ").contains(ext) { return 3 }
+    if "png jpg jpeg gif heic webp tiff bmp".split(" ").contains(ext) { return 4 }
+    if "txt md markdown json xml log yaml yml html htm eml ics vcf".split(" ").contains(ext) { return 5 }
+    if "xlsx xls numbers".split(" ").contains(ext) { return 6 }
+    0
+}
+
+priv fn composer_html(text: str, writer: bool) -> str {
+    let result = ""
+    for part in text.replace("\r\n", "\n").split("\n\n") {
+        let content = part.trim()
+        if writer || !content.is_empty() {
+            let safe = escaped_lines(content)
+            if writer {
+                result.push("<p>$safe</p>")
+            } else {
+                if !result.is_empty() { result.push("<div><br></div>") }
+                result.push("<div>$safe</div>")
+            }
+        }
+    }
+    result
+}
+
+@export("mf_draft_html")
+pub fn draft_html(source: [u8], writer: u8, mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(source) ?? ""
+    if writer == 0 { return deliver(composer_html(text, false), mut output) }
+    let content = writer_content(text)
+    if content.is_empty() { return 0 }
+    if writer_has_markup(content) { return deliver(content, mut output) }
+    deliver(composer_html(content, true), mut output)
+}

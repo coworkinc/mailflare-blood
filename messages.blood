@@ -1,0 +1,89 @@
+namespace mailflare
+
+// Preserve repeated headers and their order. Stop before the body, which may
+// contain arbitrarily many lines that also look like headers.
+priv fn header_pairs(raw: [u8]) -> Vec<Vec<str>> {
+    let headers: Vec<Vec<str>> = []
+    let name = ""
+    let value = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        let stop = if end > at && raw[end - 1] == '\r' { end - 1 } else { end }
+        if stop == at { break }
+        let line = std.text.from_utf8_slice(raw[at..stop]) ?? ""
+        at = end + 1
+        if !name.is_empty() && (line.starts_with(" ") || line.starts_with("\t")) {
+            value.push(" ")
+            value.push(line.trim())
+        } else {
+            if !name.is_empty() {
+                headers.push([std.mem.take(mut name), std.mem.take(mut value)])
+            }
+            let colon = line.find(":") ?? 0
+            if colon > 0 {
+                name = std.text.ascii_lower_str(line[0..colon].clone())
+                value = line[colon + 1..line.len()].clone().trim()
+            }
+        }
+    }
+    if !name.is_empty() { headers.push([std.mem.take(mut name), std.mem.take(mut value)]) }
+    headers
+}
+
+@export("mf_message_headers")
+pub fn message_headers(source: [u8], mut output: [u8]) -> u64 {
+    deliver(std.json.encode(header_pairs(source)), mut output)
+}
+
+// The export uses this key to deduplicate mail listed in multiple folders.
+@export("mf_message_id")
+pub fn message_id(raw: [u8], mut output: [u8]) -> u64 {
+    for pair in header_pairs(raw[0..std.num.min(raw.len(), 65536)]) {
+        if pair[0] == "message-id" && pair[1].starts_with("<") {
+            let end = pair[1].find(">") ?? 0
+            if end > 1 { return deliver(pair[1][1..end], mut output) }
+        }
+    }
+    0
+}
+
+// mboxrd escapes an existing chain of '>' characters too. Do not decode MIME
+// bodies as text. Attachments and non-UTF-8 content must round trip byte for byte.
+@export("mf_mbox_body")
+pub fn mbox_body(raw: [u8], mut output: [u8]) -> u64 {
+    let start: u64 = 0
+    let written: u64 = 0
+    while start <= raw.len() {
+        let end = std.bytes.find_byte(raw, start, raw.len(), '\n')
+        let stop = if end > start && raw[end - 1] == '\r' { end - 1 } else { end }
+        let prefix = start
+        while prefix < stop && raw[prefix] == '>' { prefix += 1 }
+        if std.bytes.starts_with(raw[prefix..stop], "From ") {
+            if written < output.len() { output[written] = '>' }
+            written += 1
+        }
+        if written < output.len() && start < stop {
+            let count = std.num.min(stop - start, output.len() - written)
+            std.slice.copy_bytes(mut output[written..written + count], raw[start..start + count])
+        }
+        written += stop - start
+        if written < output.len() { output[written] = '\n' }
+        written += 1
+        start = end + 1
+    }
+    if written < output.len() { output[written] = '\n' }
+    written + 1
+}
+
+@export("mf_newer_release")
+pub fn newer_release(candidate: [u8], installed: [u8]) -> u8 {
+    let a = (std.text.from_utf8_slice(candidate) ?? "").split(".")
+    let b = (std.text.from_utf8_slice(installed) ?? "").split(".")
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x: u64 = if i < a.len() { std.num.parse_u64(a[i]) ?? 0 } else { 0 }
+        let y: u64 = if i < b.len() { std.num.parse_u64(b[i]) ?? 0 } else { 0 }
+        if x != y { return if x > y { 1 } else { 0 } }
+    }
+    0
+}

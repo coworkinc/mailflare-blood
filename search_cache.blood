@@ -1,0 +1,51 @@
+namespace mailflare
+
+@export("mf_local_search_limit")
+pub fn local_search_limit() -> u32 {
+    300
+}
+
+@export("mf_server_search_limit")
+pub fn server_search_limit(query_length: u64, combined_view: bool, local_rows: u64) -> u32 {
+    if query_length < 3 || combined_view || local_rows >= 50 { return 0 }
+    50
+}
+
+@export("mf_search_result")
+pub fn search_result(request: u64, current_request: u64, same_account: bool, same_query: bool, rows: u64) -> u8 {
+    if request != current_request || !same_account || !same_query { return 0 }
+    if rows == 0 { return 1 }
+    2
+}
+
+// Evict the least recently used reads until the cache fits its row budget, keeping
+// the newest entry even when a single folder is larger than the budget.
+@export("mf_prune_mail_cache")
+pub fn prune_mail_cache(touches: [i64], costs: [u64], inserted: u64, mut evict: [u8]) -> bool {
+    if costs.len() != touches.len() || evict.len() < touches.len() || inserted >= touches.len() { return false }
+    let budget = std.num.max(costs[inserted], 24_000)
+    let total: u64 = 0
+    for i in 0..costs.len() {
+        evict[i] = 0
+        total += costs[i]
+    }
+    if total <= budget { return true }
+    let order: Vec<RankedMailRow> = []
+    for i in 0..touches.len() {
+        if i != inserted { order.push(RankedMailRow { index: i, received_at: touches[i] }) }
+    }
+    order.sort_by { a, b => a.received_at.cmp(b.received_at) }
+    for row in order {
+        if total <= budget { break }
+        total -= costs[row.index]
+        evict[row.index] = 1
+    }
+    true
+}
+
+@export("mf_refresh_effects")
+pub fn refresh_effects(pending: bool, existing: u8, incoming: u8) -> u8 {
+    let merged = existing | incoming
+    if pending { return merged }
+    merged | 8
+}

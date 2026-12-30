@@ -1,0 +1,4 @@
+app,runs,window_ms_median,window_ms_min,window_ms_max,footprint_mib_median,bundle_mib,note
+Mailflare Blood,5,730,660,1537,52.1,25.06,
+Mailflare (Swift),5,643,300,1296,95.7,23.71,
+Apple Mail,5,1514,1135,1748,55.9,29.43,

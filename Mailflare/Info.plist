@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>MAILFLARE_UPDATE_REPOSITORY</key>
+	<string>$(MAILFLARE_UPDATE_REPOSITORY)</string>
+	<key>MAILFLARE_OAUTH_MICROSOFT_CLIENT_ID</key>
+	<string>$(MAILFLARE_OAUTH_MICROSOFT_CLIENT_ID)</string>
+	<key>MAILFLARE_OAUTH_MICROSOFT_REDIRECT_SCHEME</key>
+	<string>$(MAILFLARE_OAUTH_MICROSOFT_REDIRECT_SCHEME)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,139 @@
+namespace mailflare
+
+priv fn entity_value(key: str) -> str {
+    let name = std.text.ascii_lower_str(key)
+    if name.starts_with("#") {
+        let hex = name.starts_with("#x")
+        let start: u64 = if hex { 2 } else { 1 }
+        let radix: u8 = if hex { 16 } else { 10 }
+        let scalar = std.num.parse_u64_radix(name[start..name.len()], radix) ?? 0x110000
+        if scalar < 0x110000 && (scalar < 0xd800 || scalar > 0xdfff) {
+            return std.text.from_scalar(scalar.to_u32())
+        }
+    }
+    match name {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => " ",
+        "zwnj" => "",
+        "zwj" => "",
+        "shy" => "",
+        "ndash" => "–",
+        "mdash" => "—",
+        "hellip" => "…",
+        "rsquo" => "’",
+        "lsquo" => "‘",
+        "rdquo" => "”",
+        "ldquo" => "“",
+        "copy" => "©",
+        "reg" => "®",
+        _ => "&$key;",
+    }
+}
+
+// A tag may contain '>' inside a quoted attribute. In truncated previews,
+// the remainder of an unfinished tag is discarded.
+priv fn after_tag(raw: [u8], start: u64) -> u64 {
+    let quote: u8 = 0
+    for i in start..raw.len() {
+        let c = raw[i]
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 34 || c == 39 {
+            quote = c
+        } else if c == '>' {
+            return i + 1
+        }
+    }
+    raw.len()
+}
+
+priv fn block_boundary(tag: str) -> bool {
+    tag == "br" || tag == "p" || tag == "div" || tag == "li" || tag == "tr" ||
+    (tag.len() == 2 && tag.starts_with("h") && std.text.is_ascii_digit(tag.byte(1)))
+}
+
+priv fn visible_text(raw: [u8], paragraphs: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let hidden = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == '<' && i + 1 < raw.len() && std.bytes.starts_with(raw[i..raw.len()], "<!--") {
+            let stop = std.bytes.find(raw, i, raw.len(), "-->")
+            i = stop + 3
+            out.push_byte(' ')
+        } else if c == '<' && i + 1 < raw.len() &&
+                  (std.text.is_ascii_alpha(raw[i + 1]) || raw[i + 1] == '/' || raw[i + 1] == '!') {
+            let closing = raw[i + 1] == '/'
+            let start = if closing { i + 2 } else { i + 1 }
+            let end = start
+            while end < raw.len() && std.text.is_ascii_alnum(raw[end]) { end += 1 }
+            let tag = std.text.ascii_lower_str(std.text.from_utf8_slice(raw[start..end]) ?? "")
+            i = after_tag(raw, end)
+            if !hidden.is_empty() {
+                if closing && tag == hidden { hidden = "" }
+            } else if !closing && (tag == "head" || tag == "title" || tag == "script" || tag == "style") {
+                hidden = tag.clone()
+                out.push_byte(' ')
+            } else if !paragraphs {
+                out.push_byte(' ')
+            } else if tag == "br" || (closing && block_boundary(tag)) {
+                out.push_byte('\n')
+            }
+        } else if c == '&' && hidden.is_empty() {
+            let end = i + 1
+            while end < raw.len() && end - i <= 16 && (std.text.is_ascii_alnum(raw[end]) || raw[end] == '#') {
+                end += 1
+            }
+            if end < raw.len() && raw[end] == ';' && end > i + 1 {
+                out.push_str(entity_value(std.text.from_utf8_slice(raw[i + 1..end]) ?? ""))
+                i = end + 1
+            } else {
+                out.push_byte('&')
+                i += 1
+            }
+        } else {
+            let start = i
+            i += 1
+            while i < raw.len() && raw[i] != '<' && raw[i] != '&' { i += 1 }
+            if hidden.is_empty() { out.push_bytes(raw[start..i]) }
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn readable_text(text: str, paragraphs: bool) -> str {
+    let result = std.bytes.Bytes.with_capacity(text.len())
+    let space = false
+    let breaks: u64 = 0
+    for c in text.chars() {
+        if std.text.is_whitespace(c) || c == 0x200b || c == 0x200c {
+            space = true
+            if paragraphs && c == 10 { breaks += 1 }
+        } else {
+            if !result.is_empty() && space {
+                result.push_str(if breaks > 1 { "\n\n" } else if breaks == 1 { "\n" } else { " " })
+            }
+            if c < 128 {
+                result.push_byte(c.to_u8())
+            } else {
+                result.push_str(std.text.from_scalar(c))
+            }
+            space = false
+            breaks = 0
+        }
+    }
+    std.bytes.Bytes.into_str(move result) ?? ""
+}
+
+// This is text extraction only. The WebKit reader still enforces its own
+// remote-content and script restrictions when displaying a message.
+@export("mf_plain_text")
+pub fn plain_text(raw: [u8], paragraphs: u8, mut output: [u8]) -> u64 {
+    let text = visible_text(raw, paragraphs != 0)
+    deliver(readable_text(text, paragraphs != 0), mut output)
+}

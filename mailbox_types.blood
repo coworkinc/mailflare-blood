@@ -1,0 +1,14 @@
+namespace mailflare
+
+@derive(Copy)
+priv struct RankedMailRow {
+    priv index: u64
+    priv received_at: i64
+}
+
+// Field order gives the sort order: rank first, then input position.
+@derive(Copy, Eq, Ord)
+priv struct ListedMailRow {
+    priv rank: i64
+    priv index: u64
+}

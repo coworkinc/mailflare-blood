@@ -1,0 +1,245 @@
+namespace mailflare
+
+priv fn node_string(node: std.json.DocNode, field: str) -> Option<str> {
+    let .Some(value) = node.get(field) else { return .None }
+    value.as_str()
+}
+
+priv fn stream_tool_deltas(delta: std.json.DocNode) -> Vec<StreamToolDelta> {
+    let calls: Vec<StreamToolDelta> = []
+    let .Some(list) = delta.get("tool_calls") else { return calls }
+    if !list.is_array() { return calls }
+    for i in 0..list.len() {
+        let .Some(call) = list.at(i) else { continue }
+        // A mixed array fails the provider's array-of-objects shape.
+        if !call.is_object() { return [] }
+        let index: i64 = if call.get("index") is .Some(n) { n.as_i64() ?? 0 } else { 0 }
+        let name = ""
+        let arguments = ""
+        if call.get("function") is .Some(function) {
+            name = node_string(function, "name") ?? ""
+            arguments = node_string(function, "arguments") ?? ""
+        }
+        calls.push(StreamToolDelta { index, id: node_string(call, "id") ?? "", name, arguments })
+    }
+    calls
+}
+
+@export("mf_ai_stream_frame")
+pub fn ai_stream_frame(source: [u8], mut output: [u8]) -> u64 {
+    let line = std.text.from_utf8_slice(source) ?? ""
+    if !line.starts_with("data:") { return 0 }
+    let payload = line[5..line.len()].trim()
+    let frame = StreamFrame { done: payload == "[DONE]", error: "", text: "", calls: [] }
+    if frame.done { return deliver(std.json.encode(frame), mut output) }
+    let .Some(doc) = (try std.json.Doc.parse(payload)).ok() else { return 0 }
+    let root = doc.root()
+    // The Swift client formats provider-specific error payloads for both HTTP and SSE.
+    if root.get("error").is_some() { frame.error = payload.clone() }
+    if root.get("choices") is .Some(choices) {
+        if choices.at(0) is .Some(choice) {
+            if choice.get("delta") is .Some(delta) {
+                frame.text = node_string(delta, "content") ?? ""
+                frame.calls = stream_tool_deltas(delta)
+            }
+        }
+    }
+    deliver(std.json.encode(frame), mut output)
+}
+
+// Assemble only tool deltas after the text stream ends. The response order follows
+// the provider's indices, while each tool's argument fragments stay in arrival order.
+@export("mf_ai_stream_tool_calls")
+pub fn ai_stream_tool_calls(source: [u8], mut output: [u8]) -> u64 {
+    let .Some(fragments) = (try std.json.decode_bytes<Vec<StreamToolDelta>>(source)).ok() else { return 0 }
+    let calls: Map<i64, StreamToolDelta> = Map.new()
+    for fragment in fragments {
+        let index = fragment.index
+        let slot = calls.ensure(index, StreamToolDelta { index, id: "", name: "", arguments: "" })
+        calls.with_value_mut(slot) { mut call =>
+            if !fragment.id.is_empty() { call.id = fragment.id.clone() }
+            if call.name.is_empty() { call.name = fragment.name.clone() }
+            call.arguments.push(fragment.arguments)
+        }
+    }
+    let indices = calls.keys()
+    indices.sort()
+    let ordered: Vec<StreamToolDelta> = []
+    for index in indices {
+        if calls.get_view(index) is .Some(call) {
+            ordered.push(StreamToolDelta {
+                index, id: call.id.clone(), name: call.name.clone(), arguments: call.arguments.clone(),
+            })
+        }
+    }
+    deliver(std.json.encode(ordered), mut output)
+}
+
+@export("mf_mcp_request")
+pub fn mcp_request(operation: u8, id: i64, payload: [u8], mut output: [u8]) -> u64 {
+    let method = match operation {
+        0 => "initialize",
+        1 => "notifications/initialized",
+        2 => "tools/list",
+        3 => "tools/call",
+        _ => return 0
+    }
+    if operation == 1 {
+        return deliver(std.json.encode(MCPNotification { jsonrpc: "2.0", method }), mut output)
+    }
+    let params = ""
+    if operation == 0 {
+        let version = std.text.from_utf8_slice(payload) ?? ""
+        params = std.json.encode(MCPInitialize {
+            protocolVersion: version, capabilities: Map.new(),
+            clientInfo: MCPClientInfo { name: "Mailflare", version: "1" },
+        })
+    } else {
+        let .Some(doc) = (try std.json.Doc.parse_bytes(payload)).ok() else { return 0 }
+        if !doc.root().is_object() { return 0 }
+        params = std.text.from_utf8_slice(payload) ?? ""
+    }
+    if params.is_empty() { return 0 }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}"
+    deliver(body, mut output)
+}
+
+@export("mf_mcp_response_action")
+pub fn mcp_response_action(status: i64, has_session: bool, ready: bool) -> u8 {
+    if 200 <= status && status < 300 { return 0 }
+    if status == 401 || status == 403 { return 1 }
+    if 300 <= status && status < 400 { return 2 }
+    if status == 404 && has_session && ready { return 3 }
+    4
+}
+
+priv fn rpc_id_matches(node: std.json.DocNode, id: i64) -> bool {
+    let .Some(value) = node.get("id") else { return false }
+    if value.as_i64() is .Some(number) { return number == id }
+    if value.as_f64() is .Some(number) { return number == id.to_f64() }
+    false
+}
+
+priv fn matching_rpc_reply(bytes: [u8], id: i64) -> str {
+    let .Some(doc) = (try std.json.Doc.parse_bytes(bytes)).ok() else { return "" }
+    let root = doc.root()
+    if root.is_object() && rpc_id_matches(root, id) {
+        return std.text.from_utf8_slice(root.raw_bytes()) ?? ""
+    }
+    if root.is_array() {
+        let match_text = ""
+        for i in 0..root.len() {
+            let .Some(reply) = root.at(i) else { continue }
+            if !reply.is_object() { return "" }
+            if match_text.is_empty() && rpc_id_matches(reply, id) {
+                match_text = std.text.from_utf8_slice(reply.raw_bytes()) ?? ""
+            }
+        }
+        return match_text
+    }
+    ""
+}
+
+priv fn mcp_event_reply(source: [u8], id: i64) -> str {
+    let text = std.text.from_utf8_lossy(source)
+    let payload = std.bytes.Bytes.new()
+    let has_data = false
+    for raw in text.split("\n") {
+        let line = std.text.trim_matches(raw, "\r")
+        if line.is_empty() {
+            if has_data {
+                let reply = matching_rpc_reply(payload.view_of(), id)
+                if !reply.is_empty() { return reply }
+                payload.clear()
+                has_data = false
+            }
+        } else if line.starts_with("data:") {
+            if has_data { payload.push_byte('\n') }
+            payload.push_str(line[5..line.len()].trim())
+            has_data = true
+        }
+    }
+    matching_rpc_reply(payload.view_of(), id)
+}
+
+@export("mf_mcp_rpc_reply")
+pub fn mcp_rpc_reply(source: [u8], id: i64, event_stream: bool, mut output: [u8]) -> u64 {
+    let reply = if event_stream { mcp_event_reply(source, id) } else { matching_rpc_reply(source, id) }
+    deliver(reply, mut output)
+}
+
+priv fn mcp_tools(root: std.json.DocNode) -> Vec<MCPToolEntry> {
+    let tools: Vec<MCPToolEntry> = []
+    let .Some(list) = root.get("tools") else { return tools }
+    if !list.is_array() { return tools }
+    for i in 0..list.len() {
+        let .Some(item) = list.at(i) else { continue }
+        if !item.is_object() { return [] }
+        let .Some(name) = node_string(item, "name") else { continue }
+        let schema = "{\"type\":\"object\",\"properties\":{}}"
+        if item.get("inputSchema") is .Some(input) {
+            if input.is_object() { schema = std.text.from_utf8_slice(input.raw_bytes()) ?? schema }
+        }
+        let read_only = false
+        if item.get("annotations") is .Some(annotations) {
+            if annotations.get("readOnlyHint") is .Some(hint) {
+                read_only = hint.as_bool() ?? false
+            }
+        }
+        tools.push(MCPToolEntry { name, description: node_string(item, "description") ?? "", schema, read_only })
+    }
+    tools
+}
+
+@export("mf_mcp_tool_page")
+pub fn mcp_tool_page(source: [u8], mut output: [u8]) -> u64 {
+    let .Some(doc) = (try std.json.Doc.parse_bytes(source)).ok() else { return 0 }
+    let root = doc.root()
+    let page = MCPToolPage { tools: mcp_tools(root), next_cursor: node_string(root, "nextCursor") }
+    deliver(std.json.encode(page), mut output)
+}
+
+priv fn mcp_content(root: std.json.DocNode) -> Vec<str> {
+    let parts: Vec<str> = []
+    let .Some(list) = root.get("content") else { return parts }
+    if !list.is_array() { return parts }
+    for i in 0..list.len() {
+        let .Some(item) = list.at(i) else { continue }
+        if !item.is_object() { return [] }
+        let .Some(kind) = node_string(item, "type") else { continue }
+        if kind == "text" {
+            if node_string(item, "text") is .Some(text) { parts.push(text) }
+        } else if kind == "resource" {
+            if item.get("resource") is .Some(resource) {
+                if node_string(resource, "text") is .Some(text) { parts.push(text) }
+            }
+        } else {
+            parts.push("[$kind content not shown]")
+        }
+    }
+    parts
+}
+
+@export("mf_mcp_tool_result")
+pub fn mcp_tool_result(source: [u8], mut output: [u8]) -> u64 {
+    let .Some(doc) = (try std.json.Doc.parse_bytes(source)).ok() else { return 0 }
+    let root = doc.root()
+    let parts = mcp_content(root)
+    if parts.is_empty() {
+        if root.get("structuredContent") is .Some(structured) {
+            if structured.is_object() || structured.is_array() {
+                parts.push(std.json.encode(structured.to_value()))
+            }
+        }
+    }
+    let text = std.text.join(parts, "\n")
+    let end: u64 = 0
+    let max_result_characters: u64 = 30_000
+    for _ in 0..max_result_characters {
+        if end == text.len() { break }
+        end = std.text.next_grapheme(text, end)
+    }
+    if end < text.len() { text = "${text[0..end]}\n… [truncated]" }
+    let is_error = if root.get("isError") is .Some(flag) { flag.as_bool() ?? false } else { false }
+    deliver(std.json.encode(MCPResultText { text, is_error }), mut output)
+}

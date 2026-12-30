@@ -1,0 +1,64 @@
+namespace mailflare
+
+@export("mf_folder_role")
+pub fn folder_role(item: u8) -> u8 {
+    if item >= 1 && item <= 6 { return item }
+    0
+}
+
+@export("mf_listing_source")
+pub fn listing_source(item: u8, unified: bool, scoped: bool) -> u8 {
+    if item >= 1 && item <= 6 { return 1 }
+    if item == 8 { return 2 }
+    if item == 7 {
+        if unified || !scoped { return 3 }
+        return 5
+    }
+    if unified && (item == 9 || item == 10 || item == 11) { return 4 }
+    5
+}
+
+@export("mf_listing_mode")
+pub fn listing_mode(searching: bool, reminders: bool, unread_only: bool, has_folder: bool) -> u8 {
+    if searching { return 1 }
+    if reminders { return 2 }
+    if has_folder {
+        if unread_only { return 3 }
+        return 4
+    }
+    5
+}
+
+priv fn matches_sidebar(item: u8, mailbox_role: u8, scoped: bool, mailbox_matches: bool, flagged: bool, vip: bool, reminded: bool, tab_matches: bool) -> bool {
+    if !scoped { return false }
+    if item == 8 { return mailbox_matches }
+    if item >= 1 && item <= 6 { return mailbox_role == item }
+    match item {
+        7 => flagged,
+        9 => vip,
+        10 => reminded,
+        11 => mailbox_role == 1 && tab_matches,
+        _ => false
+    }
+}
+
+@export("mf_sidebar_rows")
+pub fn sidebar_rows(item: u8, input: [u16], mut output: [u8]) -> bool {
+    if output.len() < input.len() { return false }
+    for i in 0..input.len() {
+        let state = input[i]
+        let role = (state >> 7).to_u8()
+        let visible = matches_sidebar(item, role, (state & 1) != 0, (state & 2) != 0, (state & 4) != 0,
+                                      (state & 8) != 0, (state & 16) != 0, (state & 32) != 0)
+        output[i] = if !visible { 0 } else if (state & 64) != 0 { 2 } else { 1 }
+    }
+    true
+}
+
+@export("mf_view_separator")
+pub fn view_separator(id: [u8]) -> i64 {
+    for index in 0..id.len() {
+        if id[index] == 31 { return index.to_i64() }
+    }
+    -1
+}

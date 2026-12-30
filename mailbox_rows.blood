@@ -1,0 +1,108 @@
+namespace mailflare
+
+// The caller lends snapshots of the rows and receives indices into that same snapshot.
+// Deduplication mode 1 leaves local rows intact and drops server rows already found locally.
+// Mode 2 keeps the first occurrence across all sources.
+@export("mf_mailbox_rows")
+pub fn mailbox_rows(dates: [i64], flags: [u8], identities: [u64], local_count: u64,
+                    dedupe: u8, order: u8, unread_only: bool, limit: u64, mut output: [u64]) -> u64 {
+    let input_count = if order == 0 { flags.len() } else { dates.len() }
+    if flags.len() != 0 && flags.len() != input_count { return 0 }
+    if dedupe != 0 && identities.len() != input_count { return 0 }
+    if order == 0 && dedupe == 0 {
+        let written: u64 = 0
+        for i in 0..input_count {
+            if written >= limit { break }
+            if flags[i] == 0 || (unread_only && flags[i] == 2) { continue }
+            if written < output.len() { output[written] = i }
+            written += 1
+        }
+        return written
+    }
+    let rows: Vec<ListedMailRow> = []
+    let seen = Vec.filled(if dedupe == 0 { 0 } else { input_count + 1 }, false)
+    for i in 0..input_count {
+        let state = if flags.len() == 0 { 1 } else { flags[i] }
+        if state == 0 { continue }
+        if dedupe == 1 {
+            let identity = identities[i]
+            if identity > input_count { return 0 }
+            if identity != 0 {
+                if i < local_count { seen[identity] = true }
+                else if seen[identity] { continue }
+            }
+        } else if dedupe == 2 {
+            let identity = identities[i]
+            if identity > input_count { return 0 }
+            if seen[identity] { continue }
+            seen[identity] = true
+        }
+        if unread_only && state == 2 { continue }
+        // Newest first counts the date downwards; -1 - x never overflows.
+        let rank: i64 = if order == 1 { -1 - dates[i] } else if order == 2 { dates[i] } else { 0 }
+        rows.push(ListedMailRow { rank, index: i })
+    }
+    let count = std.num.min(limit, rows.len())
+    // A short page of a long list only needs its own rows put in order.
+    if (order == 1 || order == 2) && count > 0 && count <= 128 && count < rows.len() / 4 {
+        let best = Vec.with_capacity<ListedMailRow>(count)
+        for row in rows {
+            if best.len() < count {
+                best.push(row)
+            } else if row >= best[count - 1] {
+                continue
+            }
+            let at = best.len() - 1
+            while at > 0 && row < best[at - 1] {
+                best[at] = best[at - 1]
+                at -= 1
+            }
+            best[at] = row
+        }
+        if output.len() >= count {
+            for i in 0..count { output[i] = best[i].index }
+        }
+        return count
+    }
+    if order == 1 || order == 2 { rows.sort() }
+    if output.len() >= count {
+        for i in 0..count { output[i] = rows[i].index }
+    }
+    count
+}
+
+// Group stable message positions by the dense account ordinal provided by the host.
+// A boundary marks the first message of a new account-specific batch.
+@export("mf_group_mail_actions")
+pub fn group_mail_actions(accounts: [u64], group_count: u64, mut positions: [u64], mut boundaries: [u8]) -> bool {
+    let count = accounts.len()
+    if positions.len() < count || boundaries.len() < count { return false }
+    if group_count > count { return false }
+    let heads = Vec.filled(group_count, count)
+    let tails = Vec.filled(group_count, count)
+    let links = Vec.filled(count, count)
+    for i in 0..count {
+        let account = accounts[i]
+        if account >= group_count { return false }
+        if heads[account] == count {
+            heads[account] = i
+        } else {
+            let tail = tails[account]
+            links[tail] = i
+        }
+        tails[account] = i
+    }
+    let destination: u64 = 0
+    for account in 0..group_count {
+        let row = heads[account]
+        let first = true
+        while row < count {
+            positions[destination] = row
+            boundaries[destination] = if first { 1 } else { 0 }
+            first = false
+            destination += 1
+            row = links[row]
+        }
+    }
+    true
+}

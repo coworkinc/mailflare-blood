@@ -1,0 +1,7 @@
+Package {
+    name: "mailflare"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "mailflare.dev.main"
+    ffi: Ffi { symbols: ["mf_*"] }
+}

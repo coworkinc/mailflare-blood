@@ -1,0 +1,44 @@
+namespace mailflare
+
+priv fn escaped_lines(source: str) -> str {
+    source.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+}
+
+@export("mf_signature_html")
+pub fn signature_html(source: [u8], mut output: [u8]) -> u64 {
+    let normalized = (std.text.from_utf8_slice(source) ?? "").replace("\r\n", "\n").replace("\r", "\n")
+    let lines = escaped_lines(normalized)
+    deliver("<div><br></div><div class=\"mailflare-signature\">-- <br>$lines</div>", mut output)
+}
+
+priv fn writer_content(raw: str) -> str {
+    let text = raw.trim()
+    if !text.starts_with("```") { return text }
+    let first = text.find("\n") ?? text.len()
+    if first == text.len() { return "" }
+    let closing = text.rfind("```") ?? 0
+    let end = if closing > first { closing } else { text.len() }
+    text[first + 1..end].clone().trim()
+}
+
+// Preserve HTML the editor understands. Escape ordinary prose before wrapping
+// the paragraphs so literal comparison signs and ampersands remain visible.
+priv fn writer_has_markup(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '<' {
+            let start = i + 1
+            let stop = start
+            while stop < text.len() && std.text.is_ascii_alnum(text.byte(stop)) { stop += 1 }
+            if stop > start && stop - start <= 3 && (stop == text.len() || text.byte(stop) != '_') {
+                let tag = std.text.ascii_lower_str(text[start..stop].clone())
+                if tag == "p" || tag == "br" || tag == "div" || tag == "ul" ||
+                   tag == "ol" || tag == "b" || tag == "i" || tag == "a" { return true }
+            }
+            i = stop
+        } else {
+            i += 1
+        }
+    }
+    false
+}

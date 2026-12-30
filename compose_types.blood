@@ -1,0 +1,14 @@
+namespace mailflare
+
+@derive(Copy)
+priv struct RecipientRange {
+    priv start: u64
+    priv end: u64
+}
+
+@derive(Copy)
+priv struct RecipientSpan {
+    priv name: RecipientRange
+    priv address: RecipientRange
+    priv valid: bool
+}

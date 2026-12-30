@@ -1,0 +1,80 @@
+namespace mailflare
+
+priv fn provider(id: str, name: str, color: u32, imap: str, smtp: str, port: u16, domains: str) -> Provider {
+    Provider {
+        id: id.clone(), name: name.clone(), color,
+        imap: imap.clone(), smtp: smtp.clone(), port,
+        domains: domains.split(" "), microsoft: id == "outlook",
+    }
+}
+
+priv fn known_providers() -> Vec<Provider> {
+    [
+        provider("gmail", "Gmail", 0xEA4335, "imap.gmail.com", "smtp.gmail.com", 465, "gmail.com googlemail.com"),
+        provider("outlook", "Outlook", 0x0078D4, "outlook.office365.com", "smtp-mail.outlook.com", 587, "outlook.com hotmail.com live.com msn.com"),
+        provider("icloud", "iCloud Mail", 0x3693F3, "imap.mail.me.com", "smtp.mail.me.com", 587, "icloud.com me.com mac.com"),
+        provider("yahoo", "Yahoo Mail", 0x6001D2, "imap.mail.yahoo.com", "smtp.mail.yahoo.com", 465, "yahoo.com ymail.com rocketmail.com"),
+        provider("aol", "AOL Mail", 0x31459B, "imap.aol.com", "smtp.aol.com", 465, "aol.com"),
+        provider("zoho", "Zoho Mail", 0xE42527, "imap.zoho.com", "smtp.zoho.com", 465, "zoho.com zohomail.com"),
+        provider("yandex", "Yandex Mail", 0xFC3F1D, "imap.yandex.com", "smtp.yandex.com", 465, "yandex.com yandex.ru ya.ru"),
+        provider("gmx", "GMX", 0x1C449B, "imap.gmx.com", "mail.gmx.com", 587, "gmx.com gmx.net gmx.de"),
+        provider("fastmail", "Fastmail", 0x0067B9, "imap.fastmail.com", "smtp.fastmail.com", 465, "fastmail.com fastmail.fm"),
+        provider("mailru", "Mail.ru", 0x005FF9, "imap.mail.ru", "smtp.mail.ru", 465, "mail.ru inbox.ru list.ru bk.ru"),
+    ]
+}
+
+@export("mf_providers")
+pub fn providers(mut output: [u8]) -> u64 {
+    deliver(std.json.encode(known_providers()), mut output)
+}
+
+// Zero selects Mailflare. Known servers start at one in menu order.
+@export("mf_provider_for")
+pub fn provider_for(address: [u8]) -> u32 {
+    let email = std.text.from_utf8_slice(address) ?? ""
+    let parts = email.split("@")
+    if parts.len() < 2 { return 0 }
+    let domain = std.text.lower(parts[parts.len() - 1])
+    let choices = known_providers()
+    for i in 0..choices.len() {
+        if choices[i].domains.contains(domain) { return i.to_u32() + 1 }
+    }
+    0
+}
+
+// Use only presence flags here. Passwords, tokens and MFA codes stay with the
+// platform's account store and never need to cross the C interface.
+@export("mf_sign_in_route")
+pub fn sign_in_route(challenge: u8, digits: u64, email: u8, password: u8, oauth: u8,
+                     imap: u8, custom: u8, server: u8, receives: u8, incoming: u8,
+                     sends: u8, outgoing: u8) -> u8 {
+    if challenge != 0 { return if digits >= 6 { 1 } else { 0 } }
+    if email == 0 || (password == 0 && oauth == 0) { return 0 }
+    if imap == 0 { return if custom != 0 && server == 0 { 0 } else { 2 } }
+    if (receives != 0 && incoming == 0) || (sends != 0 && outgoing == 0) { return 0 }
+    if oauth != 0 { 3 } else { 4 }
+}
+
+priv fn assistant_preset(id: str, title: str, url: str, model: str) -> AssistantPreset {
+    AssistantPreset {
+        id: id.clone(), title: title.clone(), url: url.clone(),
+        model: model.clone(), key_required: id != "ollama" && id != "lmstudio" && id != "claude-cli",
+    }
+}
+
+@export("mf_ai_providers")
+pub fn ai_providers(mut output: [u8]) -> u64 {
+    let presets: Vec<AssistantPreset> = [
+        assistant_preset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+        assistant_preset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-5-5"),
+        assistant_preset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini"),
+        assistant_preset("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        assistant_preset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        assistant_preset("cloudflare", "Cloudflare Workers AI", "", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        assistant_preset("ollama", "Ollama (local)", "http://localhost:11434/v1", "llama3.1"),
+        assistant_preset("lmstudio", "LM Studio (local)", "http://localhost:1234/v1", ""),
+        assistant_preset("claude-cli", "Claude (your subscription)", "", "default"),
+        assistant_preset("custom", "Custom (OpenAI-compatible)", "", ""),
+    ]
+    deliver(std.json.encode(presets), mut output)
+}

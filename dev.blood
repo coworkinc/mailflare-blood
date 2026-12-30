@@ -1,0 +1,15 @@
+namespace mailflare.dev
+
+// The macOS app needs its asset catalog and Info.plist, so launch the product of
+// the same Xcode target used by developers opening the project directly.
+pub fn main() -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/make")
+    std.sys.arg(mut cmd, "run")
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let output = std.sys.Process.run_status(cmd)?
+    match output.status {
+        .Code { code } => code,
+        _ => 1,
+    }
+}

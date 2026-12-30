@@ -1,0 +1,8 @@
+namespace mailflare
+
+// A short output buffer returns the required byte count without writing.
+// No borrowed pointers cross the return boundary.
+priv fn deliver(bytes: [u8], mut output: [u8]) -> u64 {
+    if output.len() < bytes.len() { return bytes.len() }
+    std.slice.copy_bytes(mut output, bytes)
+}

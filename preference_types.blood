@@ -1,0 +1,48 @@
+namespace mailflare
+
+@derive(std.Json)
+priv struct Page {
+    section: str
+    id: str
+    title: str
+    icon: str
+}
+
+@derive(std.Json)
+priv struct Choice {
+    label: str
+    value: i64
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    pages: Vec<Page>
+    themes: Vec<ThemeChoice>
+    polling: Vec<Choice>
+    read_delay: Vec<Choice>
+    offline: Vec<Choice>
+}
+
+@derive(std.Json)
+priv struct SettingRow {
+    key: str
+    kind: str
+    title: str
+    detail: str
+    initial: i64
+    enabled: bool
+}
+
+@derive(std.Json)
+priv struct SettingGroup {
+    title: str
+    footer: str
+    note: str
+    rows: Vec<SettingRow>
+}
+
+@derive(std.Json)
+priv struct ThemeChoice {
+    id: str
+    title: str
+}

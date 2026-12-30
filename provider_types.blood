@@ -1,0 +1,22 @@
+namespace mailflare
+
+@derive(std.Json)
+priv struct Provider {
+    id: str
+    name: str
+    color: u32
+    imap: str
+    smtp: str
+    port: u16
+    domains: Vec<str>
+    microsoft: bool
+}
+
+@derive(std.Json)
+priv struct AssistantPreset {
+    id: str
+    title: str
+    url: str
+    model: str
+    key_required: bool
+}

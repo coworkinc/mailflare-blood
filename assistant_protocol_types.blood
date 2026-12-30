@@ -1,0 +1,56 @@
+namespace mailflare
+
+@derive(std.Json)
+priv struct StreamToolDelta {
+    index: i64
+    id: str
+    name: str
+    arguments: str
+}
+
+@derive(std.Json)
+priv struct StreamFrame {
+    done: bool
+    error: str
+    text: str
+    calls: Vec<StreamToolDelta>
+}
+
+@derive(std.Json)
+priv struct MCPToolEntry {
+    name: str
+    description: str
+    schema: str
+    read_only: bool
+}
+
+@derive(std.Json)
+priv struct MCPToolPage {
+    tools: Vec<MCPToolEntry>
+    next_cursor: Option<str>
+}
+
+@derive(std.Json)
+priv struct MCPResultText {
+    text: str
+    is_error: bool
+}
+
+@derive(std.Json)
+priv struct MCPNotification {
+    jsonrpc: str
+    method: str
+}
+
+@derive(std.Json)
+priv struct MCPInitialize {
+    protocolVersion: str
+    capabilities: Map<str, str>
+    clientInfo: MCPClientInfo
+}
+
+@derive(std.Json)
+priv struct MCPClientInfo {
+    name: str
+    version: str
+}

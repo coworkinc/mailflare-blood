@@ -1,0 +1,85 @@
+namespace mailflare
+
+// Return the dock state and the widths together. The unexpanded columns keep
+// their own geometry during the transition to a full-width assistant.
+@export("mf_window_layout")
+pub fn window_layout(measured: f64, inset: f64, sidebar: f64, list: f64, panel: f64,
+                     wants_sidebar: bool, chat: bool, fills: bool, mut widths: [f64]) -> u8 {
+    if widths.len() < 6 { return 0 }
+    let width = if measured > 0.0 { measured } else { 1180.0 }
+    let reserve = if chat { panel + inset } else { 0.0 }
+    let usable = width - inset * 2.0 - reserve
+    let space = usable - 320.0
+    let narrow = chat && width < 1008.0
+    let has_list = !narrow && space >= 280.0
+    let has_sidebar = wants_sidebar && has_list && space >= 500.0
+    let docked = has_list || (narrow && usable >= 320.0)
+    let expanded = fills && docked
+    let beside = if expanded { wants_sidebar && measured >= 760.0 } else { has_sidebar }
+    let side = sidebar
+    let column = if has_list { std.f64.min(list, space) } else { 0.0 }
+    if has_sidebar && sidebar + list > space {
+        let slack = sidebar + list - 500.0
+        let t = if slack > 0.0 { std.f64.min(1.0, (space - 500.0) / slack) } else { 0.0 }
+        side = 220.0 + (sidebar - 220.0) * t
+        column = 280.0 + (list - 280.0) * t
+    }
+    let dock_width = if expanded { std.f64.clamp(sidebar, 220.0, 380.0) } else { side }
+    let occupied = if beside { dock_width } else { 0.0 }
+    widths[0] = side
+    widths[1] = column
+    widths[2] = dock_width
+    widths[3] = std.f64.max(0.0, if docked { width - reserve } else { width })
+    widths[4] = if expanded { std.f64.max(panel, width - inset * 2.0 - occupied) } else { panel }
+    widths[5] = std.f64.min(sidebar, std.f64.max(200.0, measured - 60.0))
+    let flags: u8 = 0
+    if has_sidebar { flags += 1 }
+    if has_list { flags += 2 }
+    if docked { flags += 4 }
+    if beside { flags += 8 }
+    if expanded { flags += 16 }
+    if expanded && measured >= 760.0 { flags += 32 }
+    flags
+}
+
+// Toggle destinations: 1 hide, 2 dock, 3 open drawer, 4 dismiss drawer.
+@export("mf_sidebar_toggle")
+pub fn sidebar_toggle(visible: bool, drawer: bool, expanded: bool, fits: bool) -> u8 {
+    if expanded && visible { return 1 }
+    if drawer { return 4 }
+    if !fits { return 3 }
+    if visible { 1 } else { 2 }
+}
+
+priv fn toolbar_width(states: [u8], draft: bool, size: f64) -> f64 {
+    let buttons: u64 = if draft { 0 } else { 2 }
+    let separators: u64 = 1
+    let replies = false
+    let moves = false
+    for action in 1..9 {
+        if states[action] == 1 {
+            buttons += 1
+            if action <= 3 { replies = true }
+            if action >= 4 && action <= 6 { moves = true }
+        }
+    }
+    if replies { separators += 1 }
+    if moves && !draft { separators += 1 }
+    buttons.to_f64() * size + separators.to_f64() * 17.0 + (buttons + separators - 1).to_f64() * 8.0
+}
+
+// One decision per header. 0 is unavailable, 1 visible, 2 in More with its
+// shortcut still registered by the native host.
+@export("mf_header_actions")
+pub fn header_actions(role: u8, sendable: bool, reply_all: bool, ai: bool, adapt: bool,
+                      space: f64, size: f64, mut states: [u8]) {
+    if states.len() < 9 { return }
+    for i in 1..9 {
+        states[i] = if message_action(i.to_u8(), 1, role, false, sendable, reply_all, ai, adapt) { 1 } else { 0 }
+    }
+    let removal: [u64; 8] = [8, 7, 6, 3, 2, 4, 5, 1]
+    for action in removal {
+        if toolbar_width(states, role == 2, size) <= space { break }
+        if states[action] == 1 { states[action] = 2 }
+    }
+}

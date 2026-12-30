@@ -1,0 +1,79 @@
+namespace mailflare
+
+@export("mf_initial_page_size")
+pub fn initial_page_size() -> i64 {
+    50
+}
+
+@export("mf_scan_limit")
+pub fn scan_limit() -> u32 {
+    1000
+}
+
+@export("mf_page_growth")
+pub fn page_growth(rows_below: i64, screen_rows: i64, listed: i64, total: i64, page_limit: i64) -> i64 {
+    let screen = std.num.max(screen_rows, 1)
+    if listed < total && rows_below < 2 * screen {
+        return std.num.max(50, page_limit / 2)
+    }
+    0
+}
+
+@export("mf_should_fetch_older")
+pub fn should_fetch_older(rows_below: i64, screen_rows: i64, listed: i64, total: i64) -> bool {
+    rows_below + (total - listed) < 4 * std.num.max(screen_rows, 1)
+}
+
+@export("mf_older_outcome")
+pub fn older_outcome(fetched: u64, any_failure: bool) -> u8 {
+    if fetched > 0 { return 1 }
+    if any_failure { return 2 }
+    3
+}
+
+@export("mf_sync_error_action")
+pub fn sync_error_action(error_kind: u8, current_account: bool, quick: bool) -> u8 {
+    if error_kind == 0 {
+        return if quick { 0 } else { 3 }
+    }
+    if !current_account { return 0 }
+    if error_kind == 1 { return 1 }
+    if error_kind == 2 { return 2 }
+    if quick { 0 } else { 3 }
+}
+
+@export("mf_command_enabled")
+pub fn command_enabled(requires_ready: bool, ready: bool, requires_sender: bool, can_compose: bool) -> bool {
+    (!requires_ready || ready) && (!requires_sender || can_compose)
+}
+
+@export("mf_selection_neighbor")
+pub fn selection_neighbor(index: i64, count: i64) -> i64 {
+    if index < 0 || index >= count { return -1 }
+    if index + 1 < count { return index + 1 }
+    index - 1
+}
+
+@export("mf_selection_range_start")
+pub fn selection_range_start(anchor: i64, target: i64) -> i64 {
+    if anchor < 0 || target < 0 || anchor == target { return -1 }
+    std.num.min(anchor, target)
+}
+
+@export("mf_selection_range_end")
+pub fn selection_range_end(anchor: i64, target: i64) -> i64 {
+    std.num.max(anchor, target)
+}
+
+@export("mf_toggle_batch")
+pub fn toggle_batch(states: [u8]) -> bool {
+    for state in states {
+        if state == 0 { return true }
+    }
+    false
+}
+
+@export("mf_list_can_page")
+pub fn list_can_page(searching: bool, unread_only: bool, derived: bool) -> bool {
+    !searching && !unread_only && !derived
+}

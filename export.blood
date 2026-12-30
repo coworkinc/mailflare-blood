@@ -1,0 +1,99 @@
+namespace mailflare
+
+// Walk each mailbox's ancestry, including ancestors above the selected address.
+// Exclusion wins over membership. A bad parent cycle must never spin the exporter.
+priv fn export_boxes(scope: ExportScope) -> Vec<u64> {
+    let positions: Map<str, u64> = Map.new()
+    let count = scope.boxes.len()
+    for i in 0..count {
+        if !positions.contains(scope.boxes[i].id) {
+            positions.insert(scope.boxes[i].id.clone(), i)
+        }
+    }
+    let selected: Vec<u64> = []
+    let visited: Vec<u64> = Vec.filled(count, count)
+    for i in 0..count {
+        if !scope.boxes[i].account {
+            let belongs = scope.target.is_empty()
+            let node = i
+            while node < count && visited[node] != i {
+                visited.items.set(node, i)
+                let role = scope.boxes[node].role.clone()
+                if role == "junk" || role == "trash" || role == "drafts" {
+                    belongs = false
+                    break
+                }
+                if scope.boxes[node].id == scope.target { belongs = true }
+                if scope.boxes[node].parent.is_empty() { break }
+                node = positions.lookup(scope.boxes[node].parent) ?? count
+            }
+            if belongs { selected.push(i) }
+        }
+    }
+    selected
+}
+
+@export("mf_export_folders")
+pub fn export_folders(data: [u8], mut output: [u8]) -> u64 {
+    let scope: ExportScope = std.json.decode_bytes(data) catch { std.json.Bad { .. } => { return 0 } }
+    deliver(std.json.encode(export_boxes(scope)), mut output)
+}
+
+// Each ID is a range in one contiguous UTF-8 buffer. The result holds indices
+// into the caller's compact metadata, never copies of full message bodies.
+priv fn export_id_order(ids: [u8], offsets: [u64], a: u64, b: u64) -> Ordering {
+    std.slice.cmp(ids[offsets[a]..offsets[a + 1]], ids[offsets[b]..offsets[b + 1]])
+}
+
+@export("mf_export_order")
+pub fn export_order(ids: [u8], offsets: [u64], timestamps: [i64],
+                    earliest: f64, latest: f64, mut output: [u64]) -> i64 {
+    let n = timestamps.len()
+    if offsets.len() != n + 1 || output.len() < n || offsets[0] != 0 || offsets[n] != ids.len() {
+        return -1
+    }
+    let selected: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        if offsets[i] > offsets[i + 1] { return -1 }
+        let stamp = timestamps[i].to_f64()
+        if stamp >= earliest && stamp <= latest { selected.push(i) }
+    }
+    // Keep the first occurrence within the date window, including for accounts
+    // that expose a message in both Inbox and a label.
+    selected.sort_by { a, b =>
+        match export_id_order(ids, offsets, a, b) {
+            .Equal => a.cmp(b),
+            order => order,
+        }
+    }
+    let unique: Vec<u64> = Vec.with_capacity(selected.len())
+    for i in 0..selected.len() {
+        if i == 0 || !(export_id_order(ids, offsets, selected[i - 1], selected[i]) is .Equal) {
+            unique.push(selected[i])
+        }
+    }
+    unique.sort_by { a, b =>
+        match timestamps[a].cmp(timestamps[b]) {
+            .Equal => a.cmp(b),
+            order => order,
+        }
+    }
+    for i in 0..unique.len() { output[i] = unique[i] }
+    unique.len().to_i64()
+}
+
+@export("mf_export_retry_seconds")
+pub fn export_retry_seconds(attempt: u64, auth_failed: bool) -> u64 {
+    if auth_failed || attempt >= 5 { return 0 }
+    let delays: Vec<u64> = [2, 4, 8, 16, 32]
+    delays[attempt]
+}
+
+// A zero count stops a completed job. A negative value asks the host to reset
+// a fully skipped job to its initial checkpoint for a manual retry.
+@export("mf_export_batch")
+pub fn export_batch(done: i64, total: i64, written: i64, skipped: i64) -> i64 {
+    if done < total { return std.num.min(20, total - done) }
+    if written == 0 && skipped > 0 { return -1 }
+    0
+}

@@ -1,0 +1,14 @@
+namespace mailflare
+
+@derive(std.Json)
+priv struct AttachmentCandidate {
+    path: str
+    bytes: u64
+    directory: bool
+}
+
+@derive(std.Json)
+priv struct AttachmentSelection {
+    existing: Vec<str>
+    candidates: Vec<AttachmentCandidate>
+}

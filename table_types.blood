@@ -1,0 +1,16 @@
+namespace mailflare
+
+@derive(std.Json)
+priv struct TablePage {
+    header: Vec<str>
+    rows: Vec<Vec<str>>
+    total: u64
+    matched: u64
+    offset: u64
+}
+
+priv struct TableQuery {
+    needle: str
+    offset: u64
+    limit: u64
+}

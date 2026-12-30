@@ -1,0 +1,89 @@
+namespace mailflare
+
+// The host lends ASCII bytes directly or supplies Unicode markers aligned to UTF-8.
+// Accepted name and address ranges use UTF-8 byte offsets into the original field.
+@export("mf_parse_recipients")
+pub fn parse_recipients(field: [u8], raw_ascii: bool, mut output: [u64]) -> u64 {
+    let start: u64 = 0
+    let count: u64 = 0
+    for end in 0..=field.len() {
+        if end < field.len() {
+            let value = field[end]
+            let newline = value == 10 && (!raw_ascii || end == 0 || field[end - 1] != 13)
+            if value != 44 && value != 59 && !newline { continue }
+        }
+        let recipient = recipient_span(field, start, end, raw_ascii)
+        if recipient.valid {
+            let offset = count * 4
+            if offset + 4 <= output.len() {
+                output[offset] = recipient.name.start
+                output[offset + 1] = recipient.name.end
+                output[offset + 2] = recipient.address.start
+                output[offset + 3] = recipient.address.end
+            }
+            count += 1
+        }
+        start = end + 1
+    }
+    count
+}
+
+priv fn recipient_span(field: [u8], start: u64, end: u64, raw_ascii: bool) -> RecipientSpan {
+    let whole = trim_recipient(field, start, end, false, raw_ascii)
+    let name = RecipientRange { start: 0, end: 0 }
+    let address = whole
+    let opening = whole.end
+    let closing = whole.end
+    for i in whole.start..whole.end {
+        if field[i] == 60 { opening = i }
+        if field[i] == 62 { closing = i }
+    }
+    if opening < closing && closing < whole.end {
+        name = trim_recipient(field, whole.start, opening, true, raw_ascii)
+        address = trim_recipient(field, opening + 1, closing, false, raw_ascii)
+    }
+    let valid = false
+    for i in address.start..address.end {
+        if field[i] == 64 { valid = true }
+    }
+    RecipientSpan { name, address, valid }
+}
+
+priv fn trim_recipient(field: [u8], start: u64, end: u64, quotes: bool, raw_ascii: bool) -> RecipientRange {
+    let lower = start
+    let upper = end
+    while lower < upper && recipient_trim_byte(field[lower], quotes, raw_ascii) { lower += 1 }
+    while lower < upper && recipient_trim_byte(field[upper - 1], quotes, raw_ascii) { upper -= 1 }
+    RecipientRange { start: lower, end: upper }
+}
+
+priv fn recipient_trim_byte(value: u8, quotes: bool, raw_ascii: bool) -> bool {
+    value == 32 || (raw_ascii && value == 9) || (quotes && value == 34)
+}
+
+@export("mf_can_commit_draft")
+pub fn can_commit_draft(send: bool, to_count: u64) -> bool {
+    !send || to_count > 0
+}
+
+@export("mf_build_draft_html")
+pub fn build_draft_html(body: [u8], quoted: [u8], mut output: [u8]) -> u64 {
+    let html = std.bytes.Bytes.new()
+    if body.len() == 0 {
+        html.push_str("<div><br></div>")
+    } else {
+        html.push_bytes(body)
+    }
+    if quoted.len() > 0 {
+        html.push_str("<br>")
+        html.push_bytes(quoted)
+    }
+    deliver(html.view_of(), mut output)
+}
+
+@export("mf_compose_mode")
+pub fn compose_mode(has_minimized: bool, can_start: bool) -> u8 {
+    if has_minimized { return 1 }
+    if can_start { return 2 }
+    0
+}

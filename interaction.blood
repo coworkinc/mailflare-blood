@@ -1,0 +1,108 @@
+namespace mailflare
+
+@export("mf_message_action")
+pub fn message_action(action: u8, surface: u8, role: u8, multiple: bool, can_send: bool, can_reply_all: bool, ai: bool, can_adapt: bool) -> bool {
+    // The list menu permits deleting in place and replying even if the row is a draft.
+    if surface == 2 {
+        return match action {
+            1 => !multiple && can_send,
+            3 => !multiple && can_send,
+            4 => role != 6,
+            5 => true,
+            6 => role != 4,
+            10 => role != 2,
+            _ => false
+        }
+    }
+    // Reader controls have their own lifecycle and do not depend on the header width.
+    if surface == 3 {
+        return match action {
+            1 => role != 2 && can_send,
+            9 => role == 2,
+            _ => false
+        }
+    }
+    if role == 2 { return action == 5 }
+    match action {
+        1 => can_send,
+        2 => can_send && can_reply_all,
+        3 => can_send,
+        4 => role != 6,
+        5 => true,
+        6 => role != 4 && role != 3,
+        7 => ai,
+        8 => can_adapt,
+        _ => false
+    }
+}
+
+@export("mf_keyboard_selection")
+pub fn keyboard_selection(index: i64, count: i64, step: i64) -> i64 {
+    if count <= 0 { return -1 }
+    if index < 0 { return 0 }
+    let next = index + step
+    if next < 0 || next >= count { return -1 }
+    next
+}
+
+@export("mf_click_selection")
+pub fn click_selection(shift: bool, command: bool) -> u8 {
+    if shift { return 1 }
+    if command { return 2 }
+    3
+}
+
+@export("mf_context_selection")
+pub fn context_selection(selection_count: i64, clicked_selected: bool) -> bool {
+    selection_count > 0 && !clicked_selected
+}
+
+@export("mf_notification_navigation")
+pub fn notification_navigation(ready: bool, target_current: bool, target_available: bool) -> u8 {
+    if !ready { return 0 }
+    if !target_current && target_available { return 2 }
+    1
+}
+
+@export("mf_inbox_navigation")
+pub fn inbox_navigation(destination: u8, target_available: bool, target_current: bool) -> u8 {
+    // Top item, group item, saved view, unified inbox, and account item.
+    match destination {
+        1 => 1,
+        2 => 2,
+        3 => if target_available { 3 } else { 0 },
+        4 => 4,
+        5 => if !target_current && target_available { 6 } else { 5 },
+        _ => 0
+    }
+}
+
+@export("mf_restore_account")
+pub fn restore_account(connecting: bool, has_core: bool, has_account: bool, credentials_available: bool) -> u8 {
+    if !connecting { return 0 }
+    if !has_core || !has_account { return 1 }
+    if !credentials_available { return 2 }
+    3
+}
+
+@export("mf_signout_destination")
+pub fn signout_destination(current: bool, replacement_available: bool) -> u8 {
+    if !current { return 0 }
+    if replacement_available { return 1 }
+    2
+}
+
+@export("mf_visible_sync")
+pub fn visible_sync(current: bool, quiet: bool) -> bool {
+    current && !quiet
+}
+
+@export("mf_sync_refresh")
+pub fn sync_refresh(current: bool, in_active_view: bool, succeeded: bool) -> u8 {
+    if current {
+        if succeeded { return 3 }
+        return 2
+    }
+    if in_active_view { return 1 }
+    0
+}

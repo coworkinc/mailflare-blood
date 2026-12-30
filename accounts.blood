@@ -1,0 +1,34 @@
+namespace mailflare
+
+// A candidate has bit 0 when eligible and bit 1 when explicitly preferred.
+// Preserve host order for ties and when no preferred candidate is available.
+@export("mf_choose_account")
+pub fn choose_account(candidates: [u8]) -> i64 {
+    let first: i64 = -1
+    for i in 0..candidates.len() {
+        let flags = candidates[i]
+        if (flags & 1) != 0 {
+            if (flags & 2) != 0 { return i.to_i64() }
+            if first < 0 { first = i.to_i64() }
+        }
+    }
+    first
+}
+
+// Each account returns 0 for waiting, 1 for a quick sync of the open account,
+// or 2 for a background quick sync. Keychain access for those marked due is native.
+@export("mf_plan_polls")
+pub fn plan_polls(flags: [u8], overrides: [i64], elapsed: [f64], pushed_interval: i64, standard_interval: i64,
+                 fallback_interval: i64, activation_gap: f64, activated: bool, mut due: [u8]) -> i64 {
+    if overrides.len() != flags.len() || elapsed.len() != flags.len() || due.len() < flags.len() { return fallback_interval }
+    let tick = fallback_interval
+    for i in 0..flags.len() {
+        let state = flags[i]
+        let pushed = (state & 1) != 0
+        let interval = if pushed { pushed_interval } else if (state & 2) != 0 { overrides[i] } else { standard_interval }
+        if i == 0 || interval < tick { tick = interval }
+        let wait = if activated && !pushed { activation_gap } else { (interval - 1).to_f64() }
+        due[i] = if elapsed[i] < wait { 0 } else if (state & 4) != 0 { 1 } else { 2 }
+    }
+    tick
+}

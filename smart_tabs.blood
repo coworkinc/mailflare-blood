@@ -1,0 +1,98 @@
+namespace mailflare
+
+// Rules carry a predicate, group ordinal, and two operands. Date operands are
+// inclusive bounds. A text operand indexes a contiguous column of host text hits.
+@export("mf_evaluate_tab")
+pub fn evaluate_tab(dates: [i64], flags: [u8], rules: [i64], modes: [u8], text_hits: [u8],
+                    mut output: [u8], mut counts: [u64]) -> bool {
+    let rows = flags.len()
+    if output.len() < rows || counts.len() < 2 { return false }
+    let rule_count = rules.len() / 4
+    if rule_count * 4 != rules.len() || modes.len() == 0 { return false }
+    counts[0] = 0
+    counts[1] = 0
+    if rows == 0 { return text_hits.len() == 0 && dates.len() == 0 }
+    let text_columns = text_hits.len() / rows
+    if text_columns * rows != text_hits.len() { return false }
+    for i in 0..rule_count {
+        let offset = i * 4
+        if rules[offset + 1].to_u64() >= modes.len() { return false }
+        if rules[offset] == 4 && dates.len() != rows { return false }
+        if rules[offset] == 5 && rules[offset + 2].to_u64() >= text_columns { return false }
+    }
+    let match_all = modes[0] != 0
+    // Today is an all-match tab with unread followed by one date range.
+    if match_all && rule_count == 2 && rules[0] == 1 && rules[1] == 0 && rules[4] == 4 && rules[5] == 0 {
+        let matched = evaluate_unread_date(dates, flags, rules[6], rules[7], mut output)
+        counts[0] = matched
+        counts[1] = matched
+        return true
+    }
+    for row in 0..rows {
+        let state = flags[row]
+        let tab_match = match_all
+        let group: u64 = 0
+        let group_match = match_all
+        let group_all = match_all
+        let cursor: u64 = 0
+        while cursor < rule_count && tab_match == match_all {
+            let offset = cursor * 4
+            let ordinal = rules[offset + 1].to_u64()
+            if ordinal != group {
+                if group != 0 {
+                    tab_match = combine_rule(tab_match, group_match, match_all)
+                }
+                group = ordinal
+                group_all = modes[group] != 0
+                group_match = group_all
+            }
+            if group != 0 && group_match != group_all {
+                cursor += 1
+                continue
+            }
+            let matched = match rules[offset] {
+                1 => (state & 1) == 0,
+                2 => (state & 2) != 0,
+                3 => (state & 4) != 0,
+                4 => dates[row] >= rules[offset + 2] && dates[row] <= rules[offset + 3],
+                5 => text_hits[rules[offset + 2].to_u64() * rows + row] != 0,
+                _ => false
+            }
+            if group == 0 {
+                tab_match = combine_rule(tab_match, matched, match_all)
+            } else {
+                group_match = combine_rule(group_match, matched, group_all)
+            }
+            cursor += 1
+        }
+        if group != 0 { tab_match = combine_rule(tab_match, group_match, match_all) }
+        output[row] = 0
+        if rule_count > 0 && tab_match {
+            counts[0] += 1
+            if (state & 1) == 0 {
+                counts[1] += 1
+                output[row] = 1
+            } else {
+                output[row] = 2
+            }
+        }
+    }
+    true
+}
+
+priv fn evaluate_unread_date(dates: [i64], flags: [u8], start: i64, end: i64, mut output: [u8]) -> u64 {
+    let matched: u64 = 0
+    for row in 0..flags.len() {
+        if (flags[row] & 1) == 0 && dates[row] >= start && dates[row] <= end {
+            output[row] = 1
+            matched += 1
+        } else {
+            output[row] = 0
+        }
+    }
+    matched
+}
+
+priv fn combine_rule(current: bool, next: bool, all: bool) -> bool {
+    if all { current && next } else { current || next }
+}

@@ -1,0 +1,87 @@
+namespace mailflare
+
+priv fn setting_row(key: str, kind: str, title: str, detail: str, initial: i64, enabled: bool) -> SettingRow {
+    SettingRow {
+        key: key.clone(), kind: kind.clone(), title: title.clone(), detail: detail.clone(),
+        initial, enabled,
+    }
+}
+
+priv fn general_groups(has_feed: bool) -> Vec<SettingGroup> {
+    let updates = if has_feed {
+        "New versions come from the Mailflare Blood releases on GitHub."
+    } else {
+        "No update feed is configured for this build."
+    }
+    [
+        SettingGroup {
+            title: "Startup & Updates", footer: "", note: "",
+            rows: [
+                setting_row("login", "login", "Open Mailflare at login", "", 0, true),
+                setting_row("autoCheckUpdates", "toggle", "Check for updates automatically", updates, 1, has_feed),
+            ],
+        },
+        SettingGroup {
+            title: "Appearance", footer: "", note: "",
+            rows: [
+                setting_row("appearance", "theme", "Theme", "", 0, true),
+                setting_row("adaptMessageColors", "toggle", "Adapt message colors in dark mode",
+                            "Re-colors mail that has no dark styles of its own. The reader's color button overrides it per sender.", 1, true),
+            ],
+        },
+        SettingGroup {
+            title: "Emails", footer: "", note: "",
+            rows: [
+                setting_row("pollInterval", "polling", "Check for new mail", "", 60, true),
+                setting_row("showListAvatars", "toggle", "Show avatars in the email list",
+                            "A sender's Gravatar, or their initial on a colored circle.", 1, true),
+                setting_row("markReadDelay", "delay", "Mark as read", "", 0, true),
+                setting_row("loadRemoteContent", "toggle", "Load remote content",
+                            "Images, styles and fonts a message loads from the internet. Always blocked in Spam.", 1, true),
+            ],
+        },
+        SettingGroup {
+            title: "Storage", footer: "",
+            note: "Mail kept here opens, scrolls and searches without waiting for the server. Older mail is downloaded in the background after each sync.",
+            rows: [setting_row("offlineDepth", "offline", "Keep on this Mac", "", 1000, true)],
+        },
+    ]
+}
+
+priv fn notification_groups(authorization: u8, enabled: bool) -> Vec<SettingGroup> {
+    let detail = match authorization {
+        0 => "Mailflare will ask macOS for permission.",
+        1 => "Turned off for Mailflare in System Settings. Turn it on there, then come back.",
+        _ => "Alert on new mail in any account's inbox. Turning this off stops Mailflare's alerts; macOS's own setting stays as it is.",
+    }
+    let alerts = authorization == 2 && enabled
+    [
+        SettingGroup {
+            title: "Notifications", note: "",
+            footer: "Mailflare checks for new mail while it is open, as often as set under Preferences or on an account's page. Each account can be muted on its page under Accounts.",
+            rows: [
+                setting_row("notificationsEnabled", "permission", "Allow notifications", detail, 1, true),
+                setting_row("system", "system", "Open System Settings", "Banner style and sounds for Mailflare are also managed by macOS.", 0, true),
+                setting_row("notificationPreviews", "toggle", "Show previews", "Include the sender and subject. Off, a notification only says there is new mail.", 1, alerts),
+                setting_row("notificationSound", "toggle", "Play a sound", "", 1, alerts),
+                setting_row("dockBadge", "toggle", "Show unread count on the Dock icon", "", 1, true),
+            ],
+        },
+    ]
+}
+
+@export("mf_settings_groups")
+pub fn settings_groups(notices: bool, feed: bool, permission: u8, enabled: bool, mut output: [u8]) -> u64 {
+    let groups = if notices { notification_groups(permission, enabled) } else { general_groups(feed) }
+    deliver(std.json.encode(groups), mut output)
+}
+
+@export("mf_permission_action")
+pub fn permission_action(permission: u8, enabled: bool) -> u8 {
+    if !enabled { return 0 }
+    match permission {
+        0 => 1,
+        1 => 2,
+        _ => 0,
+    }
+}
