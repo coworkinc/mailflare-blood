@@ -44,4 +44,4 @@ The reference README mentions QR sign-in, but the local macOS sign-in form has n
 
 ## License
 
-[GNU AGPL v3](LICENSE), inherited from Mailflare for macOS.
+[MIT](LICENSE)
