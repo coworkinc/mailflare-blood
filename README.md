@@ -2,6 +2,9 @@
 
 A macOS-first port of the Mailflare 1.8 desktop client. Blood handles mailbox queries, message processing, composer rules, protocol parsing, and responsive layout. The native app still uses SwiftUI, AppKit, WebKit, and the existing Rust mail engine. This is a hybrid port in development. Build and feature parity are unverified.
 
+
+![](/screenshots/main.png)
+
 ## Run locally
 
 Use Apple Silicon, macOS 15.3 or newer, Xcode 16.4 or newer, and [Blood](https://github.com/anomalyco/blood) 0.0.23. The original project was initialized with `blood new . --name mailflare`.
